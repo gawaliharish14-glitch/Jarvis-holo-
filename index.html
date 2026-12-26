@@ -598,6 +598,59 @@ try {
   r.onupgradeneeded = () => r.result.createObjectStore('m');
   r.onsuccess = () => { db = r.result; store('readonly').openCursor().onsuccess = e => { const c = e.target.result; if (c) { chipLib(c.key, c.value); c.continue(); } }; };
 } catch {}
+  /* ===== AI jawab: Jarvis ab baat bhi karta hai ===== */
+const AI_MODEL = 'claude-haiku-5-5';
+const aiHist = [];
+const getKey = () => { try { return localStorage.getItem('jkey') || ''; } catch { return ''; } };
+const keyBtn = document.createElement('button');
+keyBtn.textContent = 'AI Key';
+keyBtn.classList.toggle('on', !!getKey());
+document.querySelector('nav').appendChild(keyBtn);
+keyBtn.onclick = () => {
+  const k = prompt('Anthropic API key paste karein (khaali chhodne par hat jayegi):', '');
+  if (k === null) return;
+  try { k.trim() ? localStorage.setItem('jkey', k.trim()) : localStorage.removeItem('jkey'); } catch {}
+  keyBtn.classList.toggle('on', !!getKey());
+  say(getKey() ? 'AI key save ho gayi.' : 'AI key hata di.');
+};
+
+async function askAI(q) {
+  aiHist.push({role:'user', content:q});
+  while (aiHist.length > 8) aiHist.splice(0, 2);
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-api-key': getKey(),
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true'
+    },
+    body: JSON.stringify({
+      model: AI_MODEL, max_tokens: 250,
+      system: 'Tum Jarvis ho, ek hologram assistant. Hindi (Devanagari) mein 1 se 2 chhote vaakya mein jawab do. Koi markdown, list ya emoji nahi.',
+      messages: aiHist
+    })
+  });
+  const d = await r.json();
+  if (!r.ok) throw new Error(r.status === 401 ? 'key galat hai' : (d.error && d.error.message) || r.status);
+  const t = d.content.filter(b => b.type === 'text').map(b => b.text).join(' ').trim();
+  aiHist.push({role:'assistant', content:t});
+  return t;
+}
+
+const baseCommand = command;
+const wakeRe = new RegExp(WORDS.wake.map(norm).join('|'), 'g');
+command = function (raw) {
+  if (baseCommand(raw)) return true;
+  const first = raw.split(' | ')[0];
+  if (norm(first).replace(wakeRe, '').trim().length < 2) return false;
+  if (!getKey()) { speak('Pehle AI Key button se key daalein.'); return true; }
+  say('Soch raha hoon...');
+  askAI(first)
+    .then(t => { awakeUntil = Date.now() + 10000; speak(t); })
+    .catch(e => { aiHist.pop(); speak('AI se jawab nahi mila: ' + e.message); });
+  return true;
+};
 </script>
 </body>
 </html>

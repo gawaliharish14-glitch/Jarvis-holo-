@@ -756,6 +756,86 @@ command = function (raw) {
   }
   return prev5(raw);
 };
+  /* ===== Tukda 4: Free AI (Gemini) + zyada commands ===== */
+const SYS = 'Tum Jarvis ho, ek hologram assistant. Hindi (Devanagari) mein 1 se 2 chhote vaakya mein jawab do. Koi markdown, list ya emoji nahi.';
+const isClaude = k => k.startsWith('sk-ant');
+const askAIclaude = askAI;
+
+async function geminiModel(key) {
+  let m = ''; try { m = localStorage.getItem('jgm') || ''; } catch {}
+  if (m) return m;
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {headers:{'x-goog-api-key':key}});
+  const d = await r.json();
+  if (!r.ok) throw new Error(r.status === 400 || r.status === 403 ? 'key galat hai' : (d.error && d.error.message) || r.status);
+  const ok = (d.models || [])
+    .filter(x => (x.supportedGenerationMethods || []).includes('generateContent') && /flash/.test(x.name) && !/image|tts|live|audio|embed|robot|computer|thinking|exp/.test(x.name))
+    .map(x => x.name.replace('models/', ''));
+  m = ok.find(n => /flash-lite/.test(n) && !/preview/.test(n)) || ok.find(n => /flash-lite/.test(n)) || ok.find(n => !/preview/.test(n)) || ok[0];
+  if (!m) throw new Error('koi free model nahi mila');
+  try { localStorage.setItem('jgm', m); } catch {}
+  return m;
+}
+async function askGemini(key) {
+  const hist = aiHist.map(h => ({role: h.role === 'user' ? 'user' : 'model', parts:[{text:h.content}]}));
+  for (let tries = 0; tries < 2; tries++) {
+    const m = await geminiModel(key);
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + m + ':generateContent', {
+      method: 'POST',
+      headers: {'content-type':'application/json', 'x-goog-api-key': key},
+      body: JSON.stringify({systemInstruction:{parts:[{text:SYS}]}, contents:hist, generationConfig:{maxOutputTokens:400}})
+    });
+    const d = await r.json();
+    if (r.status === 404 && !tries) { try { localStorage.removeItem('jgm'); } catch {} continue; }
+    if (!r.ok) throw new Error(r.status === 429 ? 'free limit poori ho gayi, thodi der baad try karein' : (d.error && d.error.message) || r.status);
+    const t = (((d.candidates || [])[0] || {}).content?.parts || []).map(p => p.text || '').join(' ').trim();
+    if (!t) throw new Error('khaali jawab aaya');
+    return t;
+  }
+}
+askAI = async function (q) {
+  const key = getKey();
+  if (isClaude(key)) return askAIclaude(q);
+  aiHist.push({role:'user', content:q});
+  while (aiHist.length > 8) aiHist.splice(0, 2);
+  const t = await askGemini(key);
+  aiHist.push({role:'assistant', content:t});
+  return t;
+};
+keyBtn.onclick = () => {
+  const k = prompt('AI key paste karein (Gemini "AIza..." free hai, ya Anthropic "sk-ant..."). Khaali chhodne par hat jayegi:', '');
+  if (k === null) return;
+  try { k.trim() ? localStorage.setItem('jkey', k.trim()) : localStorage.removeItem('jkey'); localStorage.removeItem('jgm'); } catch {}
+  keyBtn.classList.toggle('on', !!getKey());
+  say(getKey() ? (isClaude(getKey()) ? 'Claude key save ho gayi.' : 'Gemini key save ho gayi.') : 'AI key hata di.');
+};
+
+/* Zyada commands: bina AI ke */
+const any = (t, a) => a.some(w => t.includes(norm(w)));
+const step = (dx, dy) => { throwV.x = throwV.y = vel.x = vel.y = 0; putAt(model.position.x + dx, model.position.y + dy); };
+const EXTRA = [
+  [['baayein','bayein','bayen','left','बाएं','बायें','बाए','बाईं'], () => { step(-.6, 0); speak('Baayein le gaya'); }],
+  [['daayein','dayein','dahine','right','दाएं','दायें','दाहिने','दाए'], () => { step(.6, 0); speak('Daayein le gaya'); }],
+  [['upar','ऊपर'], () => { step(0, .6); speak('Upar le gaya'); }],
+  [['neeche','niche','नीचे'], () => { step(0, -.6); speak('Neeche le gaya'); }],
+  [['beech','center','centre','बीच','सेंटर'], () => { model.position.set(0,0,0); speak('Beech mein rakh diya'); }],
+  [['mirror','शीशा'], () => { $('flipBtn').click(); speak('Mirror badal diya'); }],
+  [['camera chalu','camera on','कैमरा चालू','कैमरा खोल'], () => { $('camBtn').click(); speak('Camera chalu kar raha hoon'); }],
+  [['holo look','होलो लुक'], () => { $('mholo').click(); speak('Holo look badal diya'); }],
+  [['jaali','जाली'], () => { $('mwire').click(); speak('Jaali badal di'); }],
+  [['reactor','रिएक्टर'], () => { showReactor(); speak('Reactor dikha diya'); }],
+  [['model kholo','model dikhao','model panel','मॉडल खोल','मॉडल दिखा'], () => { mg.hidden = false; $('adr').hidden = true; speak('Model panel khol diya'); }],
+  [['adr','एडीआर'], () => { $('adr').hidden = false; mg.hidden = true; speak('ADR khol diya'); }],
+  [['tarikh','tareekh','date','तारीख','aaj kya din','आज क्या दिन'], () => speak('Aaj ' + new Date().toLocaleDateString('hi-IN', {weekday:'long', day:'numeric', month:'long'}) + ' hai')],
+  [['kaun ho','kaun hai','who are you','तुम कौन','आप कौन','tumhara naam','तुम्हारा नाम'], () => speak('Main Jarvis hoon, aapka hologram assistant')],
+  [['kya kar sakte','kya kar sakta','madad','help','मदद','क्या कर सकते'], () => speak('Main model ko bada, chhota, ghumana, khiskana, pyramid mode aur mirror kar sakta hoon')],
+  [['hello','namaste','नमस्ते','हेलो','हैलो'], () => speak('Namaste, boliye')]
+];
+const prevCommand = command;
+command = function (raw) {
+  const t = norm(raw.split(' | ')[0]);
+  for (const [keys, fn] of EXTRA) if (any(t, keys)) { fn(); return true; }
+  return prevCommand(raw);
+};
 </script>
 </body>
 </html>

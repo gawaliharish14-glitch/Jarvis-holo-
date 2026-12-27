@@ -42,6 +42,12 @@ button.on{border-color:var(--hot);color:var(--hot)}
   <button id="adrBtn">ADR</button>
   <button id="resetBtn">Reset</button>
 </nav>
+  <script>
+window.addEventListener('error', function (e) {
+  var s = document.getElementById('status');
+  if (s) s.textContent = 'Error: ' + e.message + ' (line ' + e.lineno + ')';
+});
+  </script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>
@@ -598,6 +604,18 @@ try {
   r.onupgradeneeded = () => r.result.createObjectStore('m');
   r.onsuccess = () => { db = r.result; store('readonly').openCursor().onsuccess = e => { const c = e.target.result; if (c) { chipLib(c.key, c.value); c.continue(); } }; };
 } catch {}
+  /* ===== Tukda 00: shabd list (tukda 0 se pehle) ===== */
+const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u093C]/g, '').normalize('NFC');
+const WORDS = {
+  bigger:  ['bada','badha','bara','badi','badao','zoom in','bigger','larger','increase','बडा','बडी','बढा','बढाओ','बडे'],
+  smaller: ['chota','chhota','choti','chhoti','ghatao','zoom out','smaller','decrease','छोटा','छोटी','घटाओ','कम करो'],
+  stop:    ['ruk','ruko','rukja','stop','रुक','रुको','रोक','रूक'],
+  spin:    ['ghum','ghuma','ghumao','rotate','spin','chalu','start','घुम','घूम','घुमा','चालू','शुरू'],
+  reset:   ['reset','wapas','vapas','dobara','रीसेट','रिसेट','वापस','दोबारा'],
+  pyramid: ['pyramid','piramid','pyramids','पिरामिड','पायरामिड','पिरमिड','पिर'],
+  screen:  ['screen','normal','स्क्रीन','सामान्य','नॉर्मल'],
+  time:    ['time','samay','baje','टाइम','समय','बजे','कितने']
+};
   /* ===== Tukda 0: hamesha sunne wali awaaz (Jarvis, ...) ===== */
 WORDS.wake = ['jarvis','jarwis','jarves','jarvish','jaarvis','garvis','जार्विस','जारविस','जर्विस','जरविस','जार्विश','जारवीस','जार्विज','जारविज','जर्विश','जरवीस'];
 WORDS.close = ['band','close','hata','बंद','बन्द','हटा'];

@@ -598,6 +598,100 @@ try {
   r.onupgradeneeded = () => r.result.createObjectStore('m');
   r.onsuccess = () => { db = r.result; store('readonly').openCursor().onsuccess = e => { const c = e.target.result; if (c) { chipLib(c.key, c.value); c.continue(); } }; };
 } catch {}
+  /* ===== Tukda 0: hamesha sunne wali awaaz (Jarvis, ...) ===== */
+WORDS.wake = ['jarvis','jarwis','jarves','jarvish','jaarvis','garvis','जार्विस','जारविस','जर्विस','जरविस','जार्विश','जारवीस','जार्विज','जारविज','जर्विश','जरवीस'];
+WORDS.close = ['band','close','hata','बंद','बन्द','हटा'];
+let speaking = false, listenOn = false, awakeUntil = 0, rec = null, wakeLock = null;
+const hasW = (t, k) => WORDS[k].some(w => t.includes(norm(w)));
+
+speak = function (t) {
+  say(t);
+  if (!('speechSynthesis' in window)) return;
+  try {
+    speaking = true;
+    try { rec && rec.abort(); } catch {}
+    const u = new SpeechSynthesisUtterance(t);
+    const vs = speechSynthesis.getVoices();
+    const v = vs.find(x => x.lang.toLowerCase().startsWith('hi')) || vs.find(x => x.lang.toLowerCase().startsWith('en'));
+    if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'hi-IN';
+    const done = () => { if (!speaking) return; speaking = false; if (listenOn) setTimeout(startRec, 300); };
+    u.onend = u.onerror = done;
+    setTimeout(done, 2500 + t.length * 100);
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  } catch { speaking = false; }
+};
+
+command = function (raw) {
+  const t = norm(raw);
+  if (hasW(t,'pyramid')) {
+    if (hasW(t,'close')) { setMode('screen'); speak('Pyramid band kar diya'); }
+    else { setMode('pyramid'); speak('Pyramid mode khol diya'); }
+  }
+  else if (hasW(t,'screen')) { setMode('screen'); speak('Screen mode'); }
+  else if (hasW(t,'smaller')) { zoom(.77); speak('Chhota kar diya'); }
+  else if (hasW(t,'bigger')) { zoom(1.3); speak('Bada kar diya'); }
+  else if (hasW(t,'stop') || hasW(t,'close')) { spin = false; vel.x = vel.y = throwV.x = throwV.y = 0; speak('Ruk gaya'); }
+  else if (hasW(t,'spin')) { spin = true; speak('Ghuma raha hoon'); }
+  else if (hasW(t,'reset')) { reset(); spin = true; speak('Reset ho gaya'); }
+  else if (hasW(t,'time')) speak('Abhi ' + new Date().toLocaleTimeString('hi-IN', {hour:'numeric', minute:'2-digit'}) + ' hue hain');
+  else return false;
+  return true;
+};
+
+function handle(alts) {
+  const text = alts.join(' | '), t = norm(text);
+  const wake = hasW(t,'wake'), awake = Date.now() < awakeUntil;
+  if (!wake && !awake) { say('Suna: ' + alts[0] + ' (pehle "Jarvis" bolo)'); return; }
+  awakeUntil = 0;
+  if (command(text)) return;
+  if (wake) { awakeUntil = Date.now() + 8000; speak('Ji, boliye'); }
+  else speak('Samajh nahi aaya. Maine suna: ' + alts[0]);
+}
+function startRec() {
+  const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!R || !listenOn || speaking || rec) return;
+  const r = new R();
+  r.lang = 'hi-IN'; r.maxAlternatives = 5; r.interimResults = false; r.continuous = false;
+  r.onresult = e => {
+    const res = e.results[e.results.length - 1], alts = [];
+    for (let i = 0; i < res.length; i++) alts.push(res[i].transcript);
+    handle(alts);
+  };
+  r.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      listenOn = false; setVoiceUI(false); say('Mic permission Allow karein.');
+    }
+  };
+  r.onend = () => { rec = null; if (listenOn && !speaking) setTimeout(startRec, 250); };
+  rec = r;
+  try { r.start(); } catch { rec = null; setTimeout(startRec, 800); }
+}
+function setVoiceUI(on) {
+  $('voiceBtn').textContent = on ? 'Bolo: ON' : 'Bolo';
+  $('voiceBtn').classList.toggle('on', on);
+}
+$('voiceBtn').onclick = async () => {
+  const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!R) return say('Is browser mein voice nahi hai. Chrome try karein.');
+  if (listenOn) {
+    listenOn = false; setVoiceUI(false);
+    try { rec && rec.abort(); } catch {}
+    try { wakeLock && wakeLock.release(); } catch {}
+    return say('Sunna band kar diya.');
+  }
+  if ('speechSynthesis' in window) {
+    try { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); } catch {}
+  }
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+  listenOn = true; setVoiceUI(true);
+  say('Sun raha hoon. Bolo: "Jarvis, pyramid kholo"');
+  startRec();
+};
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden || !listenOn) return;
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+  startRec();
+});
   /* ===== AI jawab: Jarvis ab baat bhi karta hai ===== */
 const AI_MODEL = 'claude-haiku-5-5';
 const aiHist = [];

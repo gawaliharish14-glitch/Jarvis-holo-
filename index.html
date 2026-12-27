@@ -948,6 +948,249 @@ command = function (raw) {
   for (const [keys, fn] of EXTRA) if (any(t, keys)) { fn(); return true; }
   return prevCommand(raw);
 };
+  /* ===== Tukda 6: Whisper (phone ke andar chalne wala speech-to-text, bina key ke) ===== */
+const WHISPER = 'Xenova/whisper-base';
+let asr = null, asrLoading = null, wOn = false;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function loadWhisper() {
+  asrLoading ??= (async () => {
+    say('Whisper model download ho raha hai (pehli baar bada hai, Wi-Fi lagao)...');
+    const {pipeline} = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.1.0');
+    asr = await pipeline('automatic-speech-recognition', WHISPER, {
+      progress_callback: p => { if (p.status === 'progress') say('Whisper model: ' + Math.round(p.progress) + '%'); }
+    });
+    return asr;
+  })().catch(e => { asrLoading = null; throw e; });
+  return asrLoading;
+}
+async function toPcm(buf) {
+  const ctx = new AudioContext({sampleRate: 16000});
+  const a = await ctx.decodeAudioData(buf);
+  ctx.close();
+  return a.getChannelData(0);
+}
+
+/* Bolna band karte hi recording ruk jati hai */
+async function recordUntilSilence(maxMs = 20000) {
+  const stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true, noiseSuppression:true}});
+  const mr = new MediaRecorder(stream), parts = [];
+  mr.ondataavailable = e => parts.push(e.data);
+  const ac = new AudioContext(), an = ac.createAnalyser();
+  an.fftSize = 1024; ac.createMediaStreamSource(stream).connect(an);
+  const buf = new Float32Array(an.fftSize);
+  const level = () => { an.getFloatTimeDomainData(buf); let s = 0; for (const v of buf) s += v * v; return Math.sqrt(s / buf.length); };
+  mr.start();
+  let noise = 0;
+  for (let i = 0; i < 5; i++) { await sleep(100); noise += level(); }
+  const th = Math.max(.015, 3 * noise / 5);
+  let started = false, quiet = 0; const t0 = Date.now();
+  while (wOn && Date.now() - t0 < maxMs) {
+    await sleep(100);
+    if (level() > th) { started = true; quiet = 0; } else quiet += 100;
+    if ((started && quiet >= 1500) || (!started && quiet >= 8000)) break;
+  }
+  const stopped = new Promise(r => mr.onstop = r);
+  mr.stop(); await stopped;
+  stream.getTracks().forEach(t => t.stop()); ac.close();
+  return started ? new Blob(parts) : null;
+}
+
+async function whisperLoop() {
+  while (wOn) {
+    try {
+      while (speaking && wOn) await sleep(200);
+      if (!wOn) break;
+      say('Sun raha hoon (Whisper)... bolo: "Jarvis, ..."');
+      const blob = await recordUntilSilence();
+      if (!wOn || !blob) continue;
+      say('Samajh raha hoon...');
+      const pcm = await toPcm(await blob.arrayBuffer());
+      const r = await asr(pcm, {language:'hindi', task:'transcribe'});
+      const text = (r.text || '').trim();
+      if (text) handle([text]);
+    } catch (e) { say('Whisper error: ' + e.message); await sleep(1500); }
+  }
+}
+
+const wBtn = document.createElement('button'); wBtn.textContent = 'Whisper';
+document.querySelector('nav').appendChild(wBtn);
+wBtn.onclick = async () => {
+  if (wOn) { wOn = false; wBtn.classList.remove('on'); return say('Whisper band kar diya.'); }
+  if (listenOn) $('voiceBtn').click();
+  if ('speechSynthesis' in window) { try { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); } catch {} }
+  wBtn.disabled = true;
+  try { await loadWhisper(); } catch (e) { wBtn.disabled = false; return say('Whisper load nahi hua: ' + e.message); }
+  wBtn.disabled = false; wOn = true; wBtn.classList.add('on'); whisperLoop();
+};
+
+/* Audio file -> text (AI panel mein) */
+const fl = document.createElement('label'); fl.textContent = 'Audio file → text';
+fl.style.cssText = 'display:block;margin-top:8px;padding:9px 12px;border:1px solid var(--line);border-radius:4px;color:var(--glow)';
+const fi = document.createElement('input'); fi.type = 'file'; fi.accept = 'audio/*,video/*'; fi.style.display = 'none';
+fl.appendChild(fi); ap.appendChild(fl);
+fi.onchange = async () => {
+  const f = fi.files[0]; fi.value = ''; if (!f) return;
+  ap.hidden = false; const out = aadd('Whisper se likh raha hoon: ' + f.name);
+  try {
+    await loadWhisper();
+    const pcm = await toPcm(await f.arrayBuffer());
+    const r = await asr(pcm, {language:'hindi', task:'transcribe', chunk_length_s:30, stride_length_s:5});
+    out.textContent = (r.text || '').trim() || 'Kuch sunai nahi diya.';
+  } catch (e) { out.textContent = 'Nahi ban paaya: ' + e.message; }
+};
+  /* ===== Tukda 7: Mini LLM (mini_llm.py ka generate, phone ke andar) ===== */
+let mm = null;
+const erf = x => { const s = Math.sign(x); x = Math.abs(x); const t = 1 / (1 + .3275911 * x);
+  return s * (1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - .284496736) * t + .254829592) * t * Math.exp(-x * x)); };
+
+async function loadMini() {
+  if (mm) return mm;
+  say('Mini model load ho raha hai...');
+  const [mj, mb] = await Promise.all([fetch('mini_llm.json'), fetch('mini_llm.bin')]);
+  if (!mj.ok || !mb.ok) throw new Error('mini_llm.json aur mini_llm.bin GitHub par upload karein');
+  const meta = await mj.json(), f = new Float32Array(await mb.arrayBuffer()), W = {};
+  for (const [k, off, shape] of meta.tensors) W[k] = f.subarray(off, off + shape.reduce((a, b) => a * b, 1));
+  const E = W['tok.weight'].length / meta.chars.length;
+  mm = {W, chars: meta.chars, E, H: meta.heads || 6, B: W['pos.weight'].length / E,
+        L: meta.tensors.filter(t => t[0].endsWith('.qkv.weight')).length};
+  return mm;
+}
+function lin(x, w, b, n) {
+  const m = x.length, y = new Float32Array(n);
+  for (let o = 0; o < n; o++) { let s = b ? b[o] : 0; const r = o * m; for (let i = 0; i < m; i++) s += w[r + i] * x[i]; y[o] = s; }
+  return y;
+}
+function lnorm(x, w, b) {
+  let m = 0, v = 0; for (const a of x) m += a; m /= x.length;
+  for (const a of x) v += (a - m) * (a - m); v /= x.length;
+  const k = 1 / Math.sqrt(v + 1e-5), y = new Float32Array(x.length);
+  for (let i = 0; i < x.length; i++) y[i] = (x[i] - m) * k * w[i] + b[i];
+  return y;
+}
+const mkCache = () => Array.from({length: mm.L}, () => ({k: [], v: []}));
+function step(id, pos, cache) {
+  const {W, E, L, H} = mm, hd = E / H;
+  const x = new Float32Array(E);
+  for (let i = 0; i < E; i++) x[i] = W['tok.weight'][id * E + i] + W['pos.weight'][pos * E + i];
+  for (let l = 0; l < L; l++) {
+    const p = 'blocks.' + l + '.', c = cache[l];
+    const qkv = lin(lnorm(x, W[p + 'ln1.weight'], W[p + 'ln1.bias']), W[p + 'qkv.weight'], W[p + 'qkv.bias'], 3 * E);
+    c.k.push(qkv.slice(E, 2 * E)); c.v.push(qkv.slice(2 * E));
+    const o = new Float32Array(E);
+    for (let h = 0; h < H; h++) {
+      const sc = c.k.map(k => { let s = 0; for (let i = 0; i < hd; i++) s += qkv[h * hd + i] * k[h * hd + i]; return s / Math.sqrt(hd); });
+      const mx = Math.max(...sc), ex = sc.map(s => Math.exp(s - mx)), z = ex.reduce((a, b) => a + b, 0);
+      ex.forEach((e, t) => { const v = c.v[t]; for (let i = 0; i < hd; i++) o[h * hd + i] += (e / z) * v[h * hd + i]; });
+    }
+    const a = lin(o, W[p + 'proj.weight'], W[p + 'proj.bias'], E);
+    for (let i = 0; i < E; i++) x[i] += a[i];
+    let m = lin(lnorm(x, W[p + 'ln2.weight'], W[p + 'ln2.bias']), W[p + 'mlp.0.weight'], W[p + 'mlp.0.bias'], 4 * E);
+    for (let i = 0; i < m.length; i++) m[i] = .5 * m[i] * (1 + erf(m[i] / Math.SQRT2));
+    m = lin(m, W[p + 'mlp.2.weight'], W[p + 'mlp.2.bias'], E);
+    for (let i = 0; i < E; i++) x[i] += m[i];
+  }
+  return lin(lnorm(x, W['ln.weight'], W['ln.bias']), W['tok.weight'], null, mm.chars.length);
+}
+async function miniGen(prompt, n = 200) {
+  await loadMini();
+  const s = new Map(mm.chars.map((c, i) => [c, i]));
+  let ids = [...prompt].filter(c => s.has(c)).map(c => s.get(c));
+  if (!ids.length) ids = [0];
+  let cache, logits;
+  const feed = () => { cache = mkCache(); ids.forEach((id, p) => { logits = step(id, p, cache); }); };
+  ids = ids.slice(-mm.B); feed();
+  let out = prompt;
+  for (let t = 0; t < n; t++) {
+    if (ids.length >= mm.B) { ids = ids.slice(-Math.floor(mm.B / 2)); feed(); }
+    const l = Array.from(logits, v => v / .8), mx = Math.max(...l);
+    const top = [...l].sort((a, b) => b - a)[Math.min(40, l.length) - 1];
+    const ex = l.map(v => v < top ? 0 : Math.exp(v - mx)), z = ex.reduce((a, b) => a + b, 0);
+    let r = Math.random() * z, id = 0;
+    while (id < ex.length - 1 && (r -= ex[id]) > 0) id++;
+    out += mm.chars[id]; ids.push(id); logits = step(id, ids.length - 1, cache);
+    if (t % 10 === 0) await new Promise(r => setTimeout(r));
+  }
+  return out;
+}
+
+const miniBtn = document.createElement('button'); miniBtn.textContent = 'Mini LLM';
+ap.querySelector('.r').appendChild(miniBtn);
+miniBtn.onclick = async () => {
+  const q = $('aq').value; ap.hidden = false;
+  const out = aadd('Mini LLM likh raha hai...');
+  try { out.textContent = await miniGen(q); } catch (e) { out.textContent = 'Nahi ban paaya: ' + e.message; }
+}; 
+  /* ===== Tukda 8: Awaaz ka control (tts.py jaisa): voice, speed, pitch, text padhna ===== */
+const tts = {voice:'auto', rate:0, pitch:0};
+try { Object.assign(tts, JSON.parse(localStorage.getItem('jtts') || '{}')); } catch {}
+const saveTts = () => { try { localStorage.setItem('jtts', JSON.stringify(tts)); } catch {} };
+const isHi = t => /[\u0900-\u097f]/.test(t);
+const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
+
+function pickV(text) {
+  const vs = speechSynthesis.getVoices();
+  if (tts.voice !== 'auto') { const v = vs.find(x => x.voiceURI === tts.voice); if (v) return v; }
+  const by = p => vs.find(x => x.lang.toLowerCase().replace('_', '-').startsWith(p));
+  return isHi(text) ? (by('hi') || by('en-in') || by('en')) : (by('en-in') || by('hi') || by('en'));
+}
+function tune(u, text) {
+  const v = pickV(text);
+  if (v) { u.voice = v; u.lang = v.lang; } else u.lang = isHi(text) ? 'hi-IN' : 'en-IN';
+  u.rate = clampN(1 + tts.rate / 100, .5, 2);
+  u.pitch = clampN(1 + tts.pitch / 20, 0, 2);
+  return u;
+}
+
+speak = function (t) {
+  say(t);
+  if (!('speechSynthesis' in window)) return;
+  try {
+    speaking = true;
+    try { rec && rec.abort(); } catch {}
+    const u = tune(new SpeechSynthesisUtterance(t), t);
+    const done = () => { if (!speaking) return; speaking = false; if (listenOn) setTimeout(startRec, 300); };
+    u.onend = u.onerror = done;
+    setTimeout(done, 3000 + t.length * 120 / u.rate);
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  } catch { speaking = false; }
+};
+
+let readTok = 0;
+function readAloud(text) {
+  const parts = text.split(/(?<=[।.!?\n])\s*/).map(s => s.trim()).filter(Boolean);
+  if (!parts.length) return say('Pehle text likho ya paste karo.');
+  const tok = ++readTok;
+  speechSynthesis.cancel(); speaking = true;
+  try { rec && rec.abort(); } catch {}
+  let i = 0;
+  const next = () => {
+    if (tok !== readTok) return;
+    if (i >= parts.length) { speaking = false; if (listenOn) setTimeout(startRec, 300); return; }
+    const u = tune(new SpeechSynthesisUtterance(parts[i++]), parts[i - 1]);
+    u.onend = u.onerror = next;
+    speechSynthesis.speak(u);
+  };
+  next();
+}
+
+/* Panel mein Awaaz ka hissa */
+const vp = document.createElement('div');
+vp.innerHTML = '<b>Awaaz</b><select id="tv" style="width:100%;margin:6px 0;padding:8px;background:#000;color:var(--text);border:1px solid var(--line);font:inherit"></select><label style="display:block">Speed <input type="range" id="tr" min="-50" max="50" step="5"></label><label style="display:block">Pitch <input type="range" id="tp" min="-10" max="10" step="1"></label><div class="r"><button id="tread">Padho</button><button id="ttest">Test</button></div>';
+ap.appendChild(vp);
+function fillV() {
+  const s = $('tv');
+  s.replaceChildren(new Option('Auto (Hindi/English khud chune)', 'auto'),
+    ...speechSynthesis.getVoices().filter(v => /^(hi|en[-_]in)/i.test(v.lang)).map(v => new Option(v.name + ' (' + v.lang + ')', v.voiceURI)));
+  s.value = tts.voice; if (!s.value) s.value = 'auto';
+}
+if ('speechSynthesis' in window) { fillV(); speechSynthesis.addEventListener('voiceschanged', fillV); }
+$('tv').onchange = e => { tts.voice = e.target.value; saveTts(); };
+$('tr').value = tts.rate; $('tr').oninput = e => { tts.rate = +e.target.value; saveTts(); };
+$('tp').value = tts.pitch; $('tp').oninput = e => { tts.pitch = +e.target.value; saveTts(); };
+$('ttest').onclick = () => speak('Namaste, main Jarvis hoon. Yeh meri awaaz hai.');
+$('tread').onclick = () => readAloud($('aq').value);
+$('astop').onclick = () => { readTok++; speaking = false; try { speechSynthesis.cancel(); } catch {} };
 </script>
 </body>
 </html>

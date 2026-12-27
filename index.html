@@ -651,6 +651,111 @@ command = function (raw) {
     .catch(e => { aiHist.pop(); speak('AI se jawab nahi mila: ' + e.message); });
   return true;
 };
+  /* ===== Tukda 5: AI panel (poochho, image prompt, drawing) + awaaz se jawab ===== */
+async function ask1(prompt, system, maxTok) {
+  const key = getKey();
+  if (!key) throw new Error('pehle AI Key button se key daalein');
+  if (isClaude(key)) {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {'content-type':'application/json', 'x-api-key':key, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true'},
+      body: JSON.stringify({model:AI_MODEL, max_tokens:maxTok, system, messages:[{role:'user', content:prompt}]})
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(r.status === 401 ? 'key galat hai' : (d.error && d.error.message) || r.status);
+    return d.content.filter(b => b.type === 'text').map(b => b.text).join(' ').trim();
+  }
+  for (let tries = 0; tries < 2; tries++) {
+    const m = await geminiModel(key);
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + m + ':generateContent', {
+      method: 'POST', headers: {'content-type':'application/json', 'x-goog-api-key':key},
+      body: JSON.stringify({systemInstruction:{parts:[{text:system}]}, contents:[{role:'user', parts:[{text:prompt}]}], generationConfig:{maxOutputTokens:maxTok}})
+    });
+    const d = await r.json();
+    if (r.status === 404 && !tries) { try { localStorage.removeItem('jgm'); } catch {} continue; }
+    if (!r.ok) throw new Error(r.status === 429 ? 'free limit poori ho gayi, thodi der baad try karein' : (d.error && d.error.message) || r.status);
+    const t = (((d.candidates || [])[0] || {}).content?.parts || []).map(p => p.text || '').join(' ').trim();
+    if (!t) throw new Error('khaali jawab aaya');
+    return t;
+  }
+}
+
+/* Panel */
+const apCss = document.createElement('style');
+apCss.textContent = '#ap{position:fixed;inset:60px 10px 180px;background:var(--bg);border:1px solid var(--line);padding:12px;overflow:auto;touch-action:pan-y}#ap[hidden]{display:none}#ap input{width:100%;margin:6px 0;padding:8px;background:#000;color:var(--text);border:1px solid var(--line);font:inherit}#ap .r{display:flex;flex-wrap:wrap;gap:6px}#ap .r button{flex:1 0 40%}';
+document.head.appendChild(apCss);
+const ap = document.createElement('section'); ap.id = 'ap'; ap.hidden = true;
+ap.innerHTML = '<b>AI Sahayak</b><div id="alog"></div><input id="aq" placeholder="Apna sawaal ya vishay..."><div class="r"><button id="asend">Poochho</button><button id="aimg">Image Prompt</button><button id="adraw">Drawing</button><button id="astop">Chup</button></div>';
+document.body.appendChild(ap);
+ap.addEventListener('pointerdown', e => e.stopPropagation());
+const apBtn = document.createElement('button'); apBtn.textContent = 'AI';
+document.querySelector('nav').appendChild(apBtn);
+apBtn.onclick = () => { ap.hidden = !ap.hidden; if (!ap.hidden) { $('adr').hidden = true; mg.hidden = true; } };
+$('adrBtn').addEventListener('click', () => { if (!$('adr').hidden) ap.hidden = true; });
+mb.addEventListener('click', () => { if (!mg.hidden) ap.hidden = true; });
+
+function aadd(t, c) {
+  const d = document.createElement('div'); d.textContent = t;
+  d.style.cssText = 'padding:8px 10px;margin:6px 0;border:1px solid var(--line);border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere' + (c === 'u' ? ';margin-left:2rem;color:var(--hot)' : '');
+  $('alog').appendChild(d); d.scrollIntoView({block:'nearest'}); return d;
+}
+let abusy = false;
+async function run(q, label, job) {
+  q = q.trim();
+  if (!q || abusy) return;
+  abusy = true; ap.hidden = false; $('aq').value = '';
+  aadd(q, 'u'); const out = aadd(label);
+  try { await job(q, out); } catch (e) { out.textContent = 'Nahi ban paaya: ' + e.message; }
+  abusy = false;
+}
+const doAsk = q => run(q, 'Soch raha hoon...', async (q, out) => {
+  if (!getKey()) throw new Error('pehle AI Key button se key daalein');
+  try { const t = await askAI(q); out.textContent = t; speak(t); } catch (e) { aiHist.pop(); throw e; }
+});
+const doImg = q => run(q, 'Prompt bana raha hoon...', async (q, out) => {
+  const t = await ask1('Write one detailed English prompt for an image generator: a 3D realistic render of the subject below. Include lighting, camera, texture and background. Return only the prompt.\n\nSubject: ' + q, 'You write image generation prompts.', 800);
+  out.textContent = t;
+  const b = document.createElement('button'); b.textContent = 'Copy';
+  b.onclick = () => navigator.clipboard.writeText(t).then(() => b.textContent = 'Copy ho gaya', () => b.textContent = 'Text dabakar copy karo');
+  out.after(b); speak('Image prompt taiyar hai. Copy button dabao.');
+});
+const doDraw = q => run(q, 'Drawing bana raha hoon...', async (q, out) => {
+  const t = await ask1('Draw this as a colorful cartoon SVG with gradients and shading for a 3D feel: ' + q + '. Return only the SVG code, with xmlns="http://www.w3.org/2000/svg" and viewBox="0 0 400 400".', 'You output only valid SVG code.', 6000);
+  const m = t.match(/<svg[\s\S]*<\/svg>/i);
+  if (!m) throw new Error('SVG nahi bani, dobara try karein');
+  const img = new Image(); img.alt = q; img.style.width = '100%';
+  img.onerror = () => { out.textContent = 'Drawing sahi nahi bani. Dobara try karein.'; };
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(m[0]);
+  out.replaceChildren(img); speak('Drawing ban gayi.');
+});
+$('asend').onclick = () => doAsk($('aq').value);
+$('aimg').onclick = () => doImg($('aq').value);
+$('adraw').onclick = () => doDraw($('aq').value);
+$('astop').onclick = () => { try { speechSynthesis.cancel(); } catch {} };
+$('aq').onkeydown = e => { if (e.key === 'Enter') doAsk($('aq').value); };
+
+/* Awaaz se: "Jarvis, drawing banao ek ghar" / "Jarvis, image prompt banao robot" */
+const prev5 = command;
+const subj = (raw, ws) => {
+  let t = raw.split(' | ')[0];
+  [...WORDS.wake, ...ws].forEach(w => { t = t.replace(new RegExp(w, 'gi'), ' '); });
+  return t.replace(/\s+/g, ' ').trim();
+};
+command = function (raw) {
+  const t = norm(raw.split(' | ')[0]);
+  const fill = ['banao', 'bana do', 'बनाओ', 'बना दो'];
+  if (any(t, ['image prompt', 'इमेज प्रॉम्प्ट', 'इमेज प्रोम्प्ट'])) {
+    const s = subj(raw, [...fill, 'image prompt', 'इमेज प्रॉम्प्ट', 'इमेज प्रोम्प्ट']);
+    if (s.length < 2) speak('Kis cheez ki image prompt chahiye?'); else { speak('Image prompt bana raha hoon'); doImg(s); }
+    return true;
+  }
+  if (any(t, ['drawing', 'ड्रॉइंग', 'ड्राइंग', 'चित्र', 'sketch'])) {
+    const s = subj(raw, [...fill, 'drawing', 'ड्रॉइंग', 'ड्राइंग', 'चित्र', 'sketch']);
+    if (s.length < 2) speak('Kya draw karna hai?'); else { speak('Drawing bana raha hoon'); doDraw(s); }
+    return true;
+  }
+  return prev5(raw);
+};
 </script>
 </body>
 </html>

@@ -1191,6 +1191,67 @@ $('tp').value = tts.pitch; $('tp').oninput = e => { tts.pitch = +e.target.value;
 $('ttest').onclick = () => speak('Namaste, main Jarvis hoon. Yeh meri awaaz hai.');
 $('tread').onclick = () => readAloud($('aq').value);
 $('astop').onclick = () => { readTok++; speaking = false; try { speechSynthesis.cancel(); } catch {} };
+  /* ===== Tukda 9: Camera ke saath tez Whisper ===== */
+let gpuOn = false;
+
+loadWhisper = function () {
+  asrLoading ??= (async () => {
+    const {pipeline} = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.1.0');
+    const prog = p => { if (p.status === 'progress') say('Whisper model: ' + Math.round(p.progress) + '%'); };
+    if (navigator.gpu) {
+      try {
+        say('GPU par Whisper load ho raha hai...');
+        asr = await pipeline('automatic-speech-recognition', 'onnx-community/whisper-base', {
+          device: 'webgpu', dtype: {encoder_model: 'fp32', decoder_model_merged: 'q4'}, progress_callback: prog
+        });
+        gpuOn = true;
+      } catch (e) { console.warn(e); asr = null; }
+    }
+    if (!asr) {
+      say('GPU nahi mila, CPU par Whisper load ho raha hai...');
+      asr = await pipeline('automatic-speech-recognition', WHISPER, {progress_callback: prog});
+    }
+    say('Whisper garm ho raha hai...');
+    try { await asr(new Float32Array(16000), {language: 'hindi', task: 'transcribe', max_new_tokens: 4}); } catch {}
+    return asr;
+  })().catch(e => { asrLoading = null; throw e; });
+  return asrLoading;
+};
+
+/* Whisper chalu ho to hand tracking aadhi speed par */
+function throttleTrack() {
+  if (!tracker || tracker._wrapped) return;
+  const orig = tracker.detectForVideo.bind(tracker);
+  let n = 0, last = {landmarks: []};
+  tracker.detectForVideo = (v, t) => (wOn && (n++ % 2)) ? last : (last = orig(v, t));
+  tracker._wrapped = true;
+}
+
+whisperLoop = async function () {
+  while (wOn) {
+    try {
+      throttleTrack();
+      while (speaking && wOn) await sleep(200);
+      if (!wOn) break;
+      say('Sun raha hoon (Whisper ' + (gpuOn ? 'GPU' : 'CPU') + ')... bolo: "Jarvis, ..."');
+      const blob = await recordUntilSilence();
+      if (!wOn || !blob) continue;
+      say('Samajh raha hoon...');
+      const t0 = performance.now(), keep = tracker;
+      tracker = null;   // transcribe ke dauraan camera tracking ruk jaye
+      let text = '';
+      try {
+        const pcm = await toPcm(await blob.arrayBuffer());
+        if (pcm.length < 8000) continue;
+        const r = await asr(pcm.length > 16000 * 12 ? pcm.slice(-16000 * 12) : pcm,
+          {language: 'hindi', task: 'transcribe', max_new_tokens: 48});
+        text = (r.text || '').trim();
+      } finally { tracker = keep; }
+      const ms = Math.round(performance.now() - t0);
+      if (text) handle([text]); else say('Kuch samajh nahi aaya (' + ms + ' ms)');
+    } catch (e) { say('Whisper error: ' + e.message); await sleep(1500); }
+  }
+};
 </script>
 </body>
 </html>

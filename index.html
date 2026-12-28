@@ -1069,7 +1069,7 @@ function lnorm(x, w, b) {
   return y;
 }
 const mkCache = () => Array.from({length: mm.L}, () => ({k: [], v: []}));
-function step(id, pos, cache) {
+function mstep(id, pos, cache) {
   const {W, E, L, H} = mm, hd = E / H;
   const x = new Float32Array(E);
   for (let i = 0; i < E; i++) x[i] = W['tok.weight'][id * E + i] + W['pos.weight'][pos * E + i];
@@ -1098,7 +1098,7 @@ async function miniGen(prompt, n = 200) {
   let ids = [...prompt].filter(c => s.has(c)).map(c => s.get(c));
   if (!ids.length) ids = [0];
   let cache, logits;
-  const feed = () => { cache = mkCache(); ids.forEach((id, p) => { logits = step(id, p, cache); }); };
+  const feed = () => { cache = mkCache(); ids.forEach((id, p) => { logits = mstep(id, p, cache); }); };
   ids = ids.slice(-mm.B); feed();
   let out = prompt;
   for (let t = 0; t < n; t++) {
@@ -1108,7 +1108,7 @@ async function miniGen(prompt, n = 200) {
     const ex = l.map(v => v < top ? 0 : Math.exp(v - mx)), z = ex.reduce((a, b) => a + b, 0);
     let r = Math.random() * z, id = 0;
     while (id < ex.length - 1 && (r -= ex[id]) > 0) id++;
-    out += mm.chars[id]; ids.push(id); logits = step(id, ids.length - 1, cache);
+    out += mm.chars[id]; ids.push(id); logits = mstep(id, ids.length - 1, cache);
     if (t % 10 === 0) await new Promise(r => setTimeout(r));
   }
   return out;
